@@ -1,10 +1,12 @@
-import { useState, useEffect, useRef, type KeyboardEvent } from 'react'
+import { useState, useEffect, useRef, useCallback, type KeyboardEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
-  nqlQuery, nqlConfirm, nqlFeedback, openPlasmaSession,
+  nqlQuery, nqlConfirm, nqlFeedback, openPlasmaSession, teamList, teamReplay,
   type NQLContext, type NQLHistoryEntry, type NQLMemory, type NQLMode, type NQLPending, type NQLProgram, type NQLResult,
+  type TeamList, type TeamOutcome, type TeamQuestion,
 } from '../api'
 import ResultRenderer from '../components/ResultRenderer'
+import TeamReview from '../components/TeamReview'
 import { checkForNewVersion } from '../version'
 import { t } from '../i18n'
 
@@ -24,6 +26,12 @@ interface Message {
   feedback?: string
   note?: number
   noteState?: 'sending' | 'error'
+  // What the rating changed in the team questions
+  team?: TeamOutcome
+  // Answer of a team question, run again without AI
+  verified?: boolean
+  // Refused replay: the question to ask again
+  askAgain?: string
 }
 
 // Only one announcement may await confirmation: a newer one replaces it.
@@ -60,6 +68,15 @@ function confirmationText(res: NQLResult): string {
   return res.message ?? ''
 }
 
+// A replay refused by APIBASE ("ok": true, "status": "error") or by the relay.
+function replayError(res: NQLResult): string {
+  if (!res.ok) return res.error === 'TEAM_QUESTION_GONE' ? t('team_gone') : (res.error ?? t('error_generic'))
+  if (res.code === 'E403') return t('team_no_right')
+  if (res.code === 'NOT_REPLAYABLE') return t('team_removed')
+  const detail = [res.code, res.message].filter(Boolean).join(' — ')
+  return `${t('team_refused_run')}${detail ? `\n\n${detail}` : ''}`
+}
+
 interface SavedQuery {
   id: string
   name: string
@@ -74,6 +91,9 @@ export default function NQL() {
   const [busy, setBusy] = useState(false)
   const [savedQueries, setSavedQueries] = useState<SavedQuery[]>([])
   const [showSaved, setShowSaved] = useState(false)
+  const [team, setTeam] = useState<TeamList | null>(null)
+  const [showTeam, setShowTeam] = useState(false)
+  const [showReview, setShowReview] = useState(false)
   const [showSaveInput, setShowSaveInput] = useState(false)
   const [savingName, setSavingName] = useState('')
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -107,6 +127,21 @@ export default function NQL() {
       navigate('/login')
     }
   }, [host, user, pass, idToken, base, navigate])
+
+  // Hidden when it cannot be read or when this host's APIBASE is too old.
+  const refreshTeam = useCallback(async () => {
+    if (!host || !user || !pass || !idToken || !base) return
+    try {
+      setTeam(await teamList(host, user, pass, idToken, base))
+    } catch {
+      setTeam(null)
+    }
+  }, [host, user, pass, idToken, base])
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- set after the network answer
+    refreshTeam()
+  }, [refreshTeam])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -252,6 +287,39 @@ export default function NQL() {
     }
   }
 
+  async function replayTeam(q: TeamQuestion) {
+    if (busy) return
+    setShowTeam(false)
+    setBusy(true)
+    setMessages(prev => [
+      ...prev,
+      { role: 'user', text: q.question },
+      { role: 'assistant', text: '', loading: true },
+    ])
+    let answer: Message
+    try {
+      const res = await teamReplay(host, user, pass, idToken, base, q.id)
+      // "ok" is not enough: a refusal also comes with ok, and status "error".
+      if (res.ok && res.status === 'success') {
+        answer = {
+          role: 'assistant',
+          text: res.answer ?? '',
+          programs: res.programs,
+          feedback: res.feedback ?? undefined,
+          verified: true,
+        }
+      } else {
+        const engine = res.ok && res.code !== 'E403' && res.code !== 'NOT_REPLAYABLE'
+        answer = { role: 'assistant', text: replayError(res), error: true, askAgain: engine ? q.question : undefined }
+      }
+    } catch {
+      answer = { role: 'assistant', text: t('server_unreachable'), error: true }
+    }
+    setMessages(prev => [...prev.slice(0, -1), answer])
+    setBusy(false)
+    refreshTeam()
+  }
+
   // Forget the active announcement once its token expires (10 minutes).
   const activeIndex = messages.findIndex(m => m.pendingState === 'active')
   const activeExpires = activeIndex >= 0 ? messages[activeIndex].pending?.expires ?? 0 : 0
@@ -277,16 +345,19 @@ export default function NQL() {
     const previous = msg.note
     setMessages(prev => prev.map((m, i) => (i === index ? { ...m, note, noteState: 'sending' } : m)))
     let ok = false
+    let outcome: TeamOutcome | undefined
     try {
       const res = await nqlFeedback(host, user, pass, idToken, base, msg.feedback, note)
       ok = res.ok && res.status === 'noted'
+      outcome = res.team
     } catch {
       ok = false
     }
     // Re-rating is allowed: the last note counts. On failure, keep the previous note.
     setMessages(prev => prev.map((m, i) =>
-      i === index ? { ...m, note: ok ? note : previous, noteState: ok ? undefined : 'error' } : m,
+      i === index ? { ...m, note: ok ? note : previous, noteState: ok ? undefined : 'error', team: ok ? outcome : m.team } : m,
     ))
+    if (outcome) refreshTeam()
   }
 
   function cancelPending(index: number) {
@@ -353,6 +424,10 @@ export default function NQL() {
     if (e.key === 'Escape') { setShowSaveInput(false); setSavingName('') }
   }
 
+  const teamOn = !!team?.ok && !!team.supported
+  const teamQuestions = team?.questions ?? []
+  const toReview = (team?.review ?? []).filter(q => q.status === 'pending' || q.lowered).length
+
   const suggestions = [t('suggestion_1'), t('suggestion_2'), t('suggestion_3')]
 
   return (
@@ -412,6 +487,21 @@ export default function NQL() {
               </button>
             ))}
           </div>
+
+          {teamOn && team?.owner && (
+            <button
+              onClick={() => setShowReview(true)}
+              className="text-xs px-3 py-1.5 rounded-lg"
+              style={{
+                background: toReview ? 'rgba(139,92,246,0.2)' : 'none',
+                color: toReview ? '#a78bfa' : '#475569',
+                border: `1px solid ${toReview ? '#7c3aed' : '#1e1e2e'}`,
+                cursor: 'pointer',
+              }}
+            >
+              {t('review_open')} ({toReview})
+            </button>
+          )}
 
           {messages.length > 0 && (
             <button
@@ -486,7 +576,21 @@ export default function NQL() {
                   </div>
                 ) : (
                   <div className="px-4 py-3 rounded-2xl" style={{ background: '#12121a', border: '1px solid #1e1e2e' }}>
+                    {msg.verified && (
+                      <div className="mb-2 text-xs" style={{ color: '#4ade80' }} title={t('team_verified_hint')}>
+                        ✓ {t('team_verified')}
+                      </div>
+                    )}
                     {msg.text && <ResultRenderer text={msg.text} />}
+                    {msg.askAgain && (
+                      <button
+                        onClick={() => { setInput(msg.askAgain ?? ''); inputRef.current?.focus() }}
+                        className="mt-2 text-xs px-3 py-1.5 rounded-lg"
+                        style={{ background: 'none', color: '#a78bfa', border: '1px solid #7c3aed', cursor: 'pointer' }}
+                      >
+                        {t('team_ask_again')}
+                      </button>
+                    )}
                     {msg.pending && msg.pendingState && (
                       <PendingBlock
                         pending={msg.pending}
@@ -503,8 +607,9 @@ export default function NQL() {
                         onRate={n => rateAnswer(i, n)}
                       />
                     )}
+                    {msg.team && <TeamNote outcome={msg.team} />}
                     {((msg.programs?.length ?? 0) > 0 || (msg.memory?.length ?? 0) > 0) && (
-                      <ProgramsBlock programs={msg.programs ?? []} memory={msg.memory ?? []} />
+                      <ProgramsBlock programs={msg.programs ?? []} memory={msg.memory ?? []} open={msg.verified} />
                     )}
                   </div>
                 )}
@@ -517,6 +622,34 @@ export default function NQL() {
       </div>
 
       <div className="pb-6 w-full px-2">
+
+        {/* Team questions panel: one click runs the program again */}
+        {teamOn && showTeam && (
+          <div
+            className="mb-2 rounded-xl overflow-y-auto"
+            style={{ background: '#0d0d14', border: '1px solid #1e1e2e', maxHeight: '40vh' }}
+          >
+            <p className="px-3 py-2 text-xs" style={{ color: '#64748b', borderBottom: '1px solid #1a1a2e' }}>
+              {teamQuestions.length ? t('team_hint') : t('team_empty')}
+            </p>
+            {teamQuestions.map(q => (
+              <button
+                key={q.id}
+                onClick={() => replayTeam(q)}
+                disabled={busy}
+                className="flex items-center gap-2 w-full text-left px-3 py-2 text-xs"
+                style={{ background: 'none', border: 'none', borderBottom: '1px solid #1a1a2e', cursor: busy ? 'wait' : 'pointer' }}
+                title={q.question}
+              >
+                <span style={{ color: '#4ade80' }}>▶</span>
+                <span className="flex-1 truncate" style={{ color: '#cbd5e1' }}>{q.question}</span>
+                <span className="flex-shrink-0" style={{ color: '#64748b' }}>
+                  {t('team_by')} {q.author} · {q.uses} {t('team_uses')}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Saved queries panel */}
         {showSaved && savedQueries.length > 0 && (
@@ -593,15 +726,26 @@ export default function NQL() {
         )}
 
         {/* Toolbar: saved toggle */}
-        {savedQueries.length > 0 && (
-          <div className="flex items-center mb-1 px-1">
-            <button
-              onClick={() => setShowSaved(v => !v)}
-              className="text-xs"
-              style={{ color: showSaved ? '#a78bfa' : '#334155', background: 'none', border: 'none', cursor: 'pointer' }}
-            >
-              {showSaved ? '▲' : '▼'} {t('saved')} ({savedQueries.length})
-            </button>
+        {(savedQueries.length > 0 || teamOn) && (
+          <div className="flex items-center gap-4 mb-1 px-1">
+            {teamOn && (
+              <button
+                onClick={() => { setShowTeam(v => !v); setShowSaved(false) }}
+                className="text-xs"
+                style={{ color: showTeam ? '#a78bfa' : '#94a3b8', background: 'none', border: 'none', cursor: 'pointer' }}
+              >
+                {showTeam ? '▲' : '▼'} {t('team_title')} ({teamQuestions.length})
+              </button>
+            )}
+            {savedQueries.length > 0 && (
+              <button
+                onClick={() => { setShowSaved(v => !v); setShowTeam(false) }}
+                className="text-xs"
+                style={{ color: showSaved ? '#a78bfa' : '#334155', background: 'none', border: 'none', cursor: 'pointer' }}
+              >
+                {showSaved ? '▲' : '▼'} {t('saved')} ({savedQueries.length})
+              </button>
+            )}
           </div>
         )}
 
@@ -654,6 +798,15 @@ export default function NQL() {
           {t('enter_hint')}
         </p>
       </div>
+
+      {showReview && team?.review && (
+        <TeamReview
+          access={{ host, user, pass, idToken, base }}
+          questions={team.review}
+          onChange={setTeam}
+          onClose={() => setShowReview(false)}
+        />
+      )}
     </div>
   )
 }
@@ -779,10 +932,25 @@ function RatingBar({ note, state, onRate }: {
   )
 }
 
-function ProgramsBlock({ programs, memory }: { programs: NQLProgram[]; memory: NQLMemory[] }) {
+function TeamNote({ outcome }: { outcome: TeamOutcome }) {
+  if (outcome.status === 'unsupported') return null
+  const text = {
+    pending: t('team_out_pending'),
+    approved: t('team_out_approved'),
+    refused: t('team_out_refused'),
+    not_replayable: `${t('team_out_not_replayable')} ${outcome.reason ?? ''}`,
+    full: t('team_out_full'),
+    failed: t('team_out_failed'),
+    withdrawn: t('team_out_withdrawn'),
+    lowered: t('team_out_lowered'),
+  }[outcome.status]
+  return <div className="mt-1 text-xs" style={{ color: '#64748b' }}>{text}</div>
+}
+
+function ProgramsBlock({ programs, memory, open }: { programs: NQLProgram[]; memory: NQLMemory[]; open?: boolean }) {
   const color: Record<string, string> = { success: '#4ade80', announce: '#a78bfa', error: '#f87171', advice: '#38bdf8' }
   return (
-    <details className="mt-3 text-xs" style={{ color: '#475569' }}>
+    <details open={open} className="mt-3 text-xs" style={{ color: '#475569' }}>
       <summary style={{ cursor: 'pointer' }}>
         {t('programs_label')} ({programs.length}){memory.length > 0 ? ` · ${t('memory_label')} (${memory.length})` : ''}
       </summary>

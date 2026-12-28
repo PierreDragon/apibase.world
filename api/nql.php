@@ -2,6 +2,8 @@
 error_reporting(0);
 ini_set('display_errors', '0');
 
+require __DIR__ . '/relay.php';
+
 header('Content-Type: application/json; charset=utf-8');
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Headers: Content-Type');
@@ -69,36 +71,9 @@ if ($host === '' || $username === '' || $password === '' || $idToken <= 0 || $ba
     exit;
 }
 
-/*
-    Security: keep only a clean hostname.
-    Example accepted:
-    - apibase.work
-    - www.apibase.work
-    - api.example.com
+$target = relay_host($host);
 
-    No scheme, no slash, no port, no path.
-*/
-/*
-    Local development only: when the relay itself runs on localhost / *.local,
-    a *.local target may carry a port and is reached over plain http
-    (e.g. apibase.local:8082). In production the rules above are unchanged.
-*/
-$relayHost = strtolower((string) ($_SERVER['SERVER_NAME'] ?? ''));
-$isDevRelay = $relayHost === 'localhost' || $relayHost === '127.0.0.1' || str_ends_with($relayHost, '.local');
-
-$scheme = 'https';
-$port = '';
-
-if ($isDevRelay && preg_match('/^([a-zA-Z0-9.\-]+\.local)(?::(\d{1,5}))?$/', $host, $m)) {
-    $scheme = 'http';
-    $host = $m[1];
-    $port = isset($m[2]) ? ':' . $m[2] : '';
-}
-
-$host = preg_replace('/[^a-zA-Z0-9.\-]/', '', $host);
-$host = strtolower($host);
-
-if ($host === '' || str_contains($host, '..') || !str_contains($host, '.')) {
+if ($target === null) {
     http_response_code(400);
     echo json_encode([
         'ok' => false,
@@ -106,8 +81,6 @@ if ($host === '' || str_contains($host, '..') || !str_contains($host, '.')) {
     ], JSON_UNESCAPED_UNICODE);
     exit;
 }
-
-$url = $scheme . '://' . $host . $port . '/nql/api_run';
 
 $payload = [
     'username' => $username,
@@ -177,58 +150,51 @@ if (is_string($mode) && trim($mode) !== '') {
     $payload['mode'] = trim($mode);
 }
 
-$ch = curl_init($url);
+/*
+    A known program run again without AI (APIBASE 5.11.114): { "program": "..." }.
+    A malformed one is refused here: dropped, the question would go to the AI, at a cost.
+*/
+$replay = $body['replay'] ?? null;
 
-curl_setopt_array($ch, [
-    CURLOPT_RETURNTRANSFER => true,
-    CURLOPT_TIMEOUT => 90,
-    CURLOPT_CONNECTTIMEOUT => 15,
-    CURLOPT_POST => true,
-    CURLOPT_POSTFIELDS => json_encode($payload, JSON_UNESCAPED_UNICODE),
-    CURLOPT_HTTPHEADER => [
-        'Content-Type: application/json',
-        'Accept: application/json',
-    ],
-    CURLOPT_SSL_VERIFYPEER => true,
-    CURLOPT_SSL_VERIFYHOST => 2,
-    CURLOPT_FOLLOWLOCATION => false,
-]);
-
-$resp = curl_exec($ch);
-$err = curl_error($ch);
-$http = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-
-unset($ch);
-
-if ($resp === false || $http === 0) {
-    http_response_code(502);
-    echo json_encode([
-        'ok' => false,
-        'error' => 'Hôte inaccessible : ' . $host . ($err ? ' (' . $err . ')' : ''),
-    ], JSON_UNESCAPED_UNICODE);
-    exit;
+if ($replay !== null) {
+    if (!is_array($replay) || !is_string($replay['program'] ?? null) || trim($replay['program']) === '') {
+        relay_answer(['ok' => false, 'error' => 'INVALID_REPLAY'], 400);
+    }
+    $payload['replay'] = ['program' => $replay['program']];
 }
 
-$decoded = json_decode($resp, true);
+$decoded = relay_run($target, $payload);
 
-if (!is_array($decoded)) {
-    http_response_code(502);
-    echo json_encode([
-        'ok' => false,
-        'error' => 'Réponse invalide du node HTTP ' . $http . '.',
-    ], JSON_UNESCAPED_UNICODE);
-    exit;
+/*
+    "Questions de l'équipe": a note 5 adds the question, from APIBASE's own answer and never
+    from what the browser says; a lower note withdraws it. The note itself is already saved:
+    a problem with the list never turns it into an error.
+*/
+if (isset($payload['feedback']) && ($decoded['status'] ?? '') === 'noted') {
+    require __DIR__ . '/team_store.php';
+    $team = null;
+
+    try {
+        $token = $payload['feedback']['token'];
+
+        if ($payload['feedback']['note'] < 5) {
+            $team = team_lower($target, $base, $username, $token, $payload['feedback']['note']);
+        } elseif (is_array($offer = $decoded['replay'] ?? null) && is_string($offer['base'] ?? null)
+            && is_string($offer['question'] ?? null) && is_string($offer['program'] ?? null) && is_string($offer['reason'] ?? null)) {
+            if ($offer['reason'] !== '') {
+                $team = ['status' => 'not_replayable', 'reason' => $offer['reason']];
+            } else {
+                $access = team_access($target, $username, $password, $body['ticket'] ?? null);
+                $team   = team_add($target, $username, $access, $offer, $token);
+            }
+        }
+    } catch (Throwable) {
+        $team = ['status' => 'failed'];
+    }
+
+    if ($team !== null) {
+        $decoded['team'] = $team;
+    }
 }
 
-if ($http < 200 || $http >= 300) {
-    http_response_code($http);
-    echo json_encode([
-        'ok' => false,
-        'error' => $decoded['error'] ?? ('Erreur du node HTTP ' . $http . '.'),
-        'status' => $http,
-    ], JSON_UNESCAPED_UNICODE);
-    exit;
-}
-
-echo json_encode($decoded, JSON_UNESCAPED_UNICODE);
-exit;
+relay_answer($decoded);

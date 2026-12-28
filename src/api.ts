@@ -72,6 +72,43 @@ export interface NQLConfirm {
 // Mode sent per call. Omitted: the installation setting (configs.nqlmode) applies.
 export type NQLMode = 'loboc' | 'tools'
 
+// What became of the question in "Questions de l'équipe" after a rating.
+export interface TeamOutcome {
+  status:
+    | 'pending' | 'approved' | 'refused'
+    | 'not_replayable' | 'unsupported' | 'full' | 'failed'
+    | 'withdrawn' | 'lowered'
+  reason?: string
+}
+
+export interface TeamQuestion {
+  id: string
+  question: string
+  author: string
+  uses: number
+}
+
+// Seen by the owner of the base only.
+export interface TeamReviewQuestion extends TeamQuestion {
+  program: string
+  status: 'pending' | 'approved' | 'refused'
+  created: number
+  decided: number | null
+  decided_by: string | null
+  last_used: number | null
+  lowered: { note: number; at: number } | null
+}
+
+export interface TeamList {
+  ok: boolean
+  // false: the APIBASE of this host is too old for team questions.
+  supported?: boolean
+  owner?: boolean
+  questions?: TeamQuestion[]
+  review?: TeamReviewQuestion[]
+  error?: string
+}
+
 export interface NQLResult {
   ok: boolean
   // Mode actually used for this answer; the display is based on it.
@@ -93,8 +130,15 @@ export interface NQLResult {
   code?: string
   message?: string
   changes?: NQLChange[]
+  // Replay: RQT used
+  credits?: number
+  team?: TeamOutcome
   error?: string
 }
+
+// Proof of a recent access check, valid 10 minutes, so that reading the list does not
+// sign in to APIBASE each time. Kept in memory only; the password is asked for again after.
+let teamTicket: string | null = null
 
 export async function authenticate(
   host: string,
@@ -123,9 +167,10 @@ export async function nqlQuery(
     mode?: NQLMode | null
     feedback?: { token: string; note: number } | null
     history?: NQLHistoryEntry[] | null
+    replay?: { program: string } | null
   } = {},
 ): Promise<NQLResult> {
-  const { context = null, confirm = null, mode = null, feedback = null, history = null } = options
+  const { context = null, confirm = null, mode = null, feedback = null, history = null, replay = null } = options
   const payload: Record<string, unknown> = {
     host,
     username,
@@ -150,6 +195,11 @@ export async function nqlQuery(
 
   if (feedback) {
     payload.feedback = { token: feedback.token, note: feedback.note }
+    if (teamTicket) payload.ticket = teamTicket
+  }
+
+  if (replay) {
+    payload.replay = { program: replay.program }
   }
 
   if (history && history.length > 0) {
@@ -251,4 +301,42 @@ export function nqlFeedback(
 ): Promise<NQLResult> {
   // Rates an answer for NQL memory: no Claude call, no credit. prompt is required but unused.
   return nqlQuery(host, username, password, idToken, base, 'note', { feedback: { token, note } })
+}
+
+async function teamCall<T>(
+  action: 'list' | 'decide' | 'replay',
+  host: string,
+  username: string,
+  password: string,
+  idToken: number,
+  base: string,
+  extra: Record<string, unknown> = {},
+): Promise<T> {
+  const res = await fetch(`${RELAY}/team.php`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, host, username, password, id_token: idToken, base, ticket: teamTicket, ...extra }),
+  })
+  const data = await res.json()
+  if (typeof data.ticket === 'string') teamTicket = data.ticket
+  return data
+}
+
+export function teamList(host: string, username: string, password: string, idToken: number, base: string) {
+  return teamCall<TeamList>('list', host, username, password, idToken, base)
+}
+
+// Owner only. Answers with the updated list.
+export function teamDecide(
+  host: string, username: string, password: string, idToken: number, base: string,
+  ids: string[], decision: 'approve' | 'refuse',
+) {
+  return teamCall<TeamList>('decide', host, username, password, idToken, base, { ids, decision })
+}
+
+// The program is taken from the server's list: only the question's number is sent.
+export function teamReplay(
+  host: string, username: string, password: string, idToken: number, base: string, id: string,
+) {
+  return teamCall<NQLResult>('replay', host, username, password, idToken, base, { id })
 }
