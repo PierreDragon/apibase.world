@@ -72,6 +72,8 @@ const translations = {
     // Display
     waiting:            'Waiting for an NQL query…',
     scan_hint:          'Scan to enter from your phone',
+    plasma_expired:     'Session ended. Open Plasma again from NQL.',
+    plasma_error:       'Unable to open Plasma.',
   },
   fr: {
     // Login
@@ -146,6 +148,8 @@ const translations = {
     // Display
     waiting:            'En attente d\'une requête NQL…',
     scan_hint:          'Scanner pour saisir depuis le téléphone',
+    plasma_expired:     'Session terminée. Rouvrez Plasma depuis NQL.',
+    plasma_error:       'Impossible d\'ouvrir Plasma.',
   },
 }
 

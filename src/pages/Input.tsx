@@ -1,10 +1,10 @@
 import { useState, type FormEvent, useRef } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useLocation } from 'react-router-dom'
+import { readPlasmaSid } from '../api'
 import { t } from '../i18n'
 
 export default function Input() {
-  const [params] = useSearchParams()
-  const sid = params.get('sid') ?? ''
+  const sid = readPlasmaSid(useLocation().hash)
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [sent, setSent] = useState(false)

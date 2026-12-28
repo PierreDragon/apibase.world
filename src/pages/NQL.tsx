@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, type KeyboardEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
-  nqlQuery, nqlConfirm, nqlFeedback,
+  nqlQuery, nqlConfirm, nqlFeedback, openPlasmaSession,
   type NQLContext, type NQLHistoryEntry, type NQLMemory, type NQLMode, type NQLPending, type NQLProgram, type NQLResult,
 } from '../api'
 import ResultRenderer from '../components/ResultRenderer'
@@ -191,13 +191,12 @@ export default function NQL() {
   }
 
   async function openDisplay() {
-    const sid = `${user}_${idToken}_${base}`
-    await fetch('/api/session.php', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sid, host, username: user, password: pass, id_token: idToken, base }),
-    })
-    window.open(`/display?sid=${encodeURIComponent(sid)}`, '_blank')
+    try {
+      const sid = await openPlasmaSession(host, user, pass, idToken, base)
+      window.open(`/display#sid=${sid}`, '_blank')
+    } catch {
+      window.alert(t('plasma_error'))
+    }
   }
 
   async function sendQuery() {

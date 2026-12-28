@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { pollDisplay } from '../api'
+import { useLocation } from 'react-router-dom'
+import { pollDisplay, readPlasmaSid } from '../api'
 import QRCode from '../components/QRCode'
 import ResultRenderer from '../components/ResultRenderer'
 import { t } from '../i18n'
@@ -12,18 +12,22 @@ interface DisplayPayload {
 }
 
 export default function Display() {
-  const [params] = useSearchParams()
-  const sid = params.get('sid') ?? ''
+  const sid = readPlasmaSid(useLocation().hash)
+  const [ended, setEnded] = useState(false)
   const [payload, setPayload] = useState<DisplayPayload | null>(null)
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
-  const inputUrl = `${window.location.origin}/input?sid=${encodeURIComponent(sid)}`
+  const inputUrl = `${window.location.origin}/input#sid=${sid}`
 
   useEffect(() => {
     if (!sid) return
     intervalRef.current = setInterval(async () => {
       const data = await pollDisplay(sid)
-      if (data && typeof data === 'object') {
+      if (data && typeof data === 'object' && 'expired' in data) {
+        setPayload(null)
+        setEnded(true)
+        if (intervalRef.current) clearInterval(intervalRef.current)
+      } else if (data && typeof data === 'object') {
         setPayload(data as DisplayPayload)
       }
     }, 1500)
@@ -50,7 +54,7 @@ export default function Display() {
           <div className="text-center">
             <p className="text-6xl mb-6" style={{ color: '#1e293b' }}>✦</p>
             <p className="text-xl font-light" style={{ color: '#334155' }}>
-              {t('waiting')}
+              {ended || !sid ? t('plasma_expired') : t('waiting')}
             </p>
           </div>
         )}

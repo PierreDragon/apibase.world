@@ -1,12 +1,20 @@
 <?php
-$secret = '55b5d283ac17741d2e21dfb4320bb6643dc478f7';
+$base = '/home/com/domains/apibase.world';
+
+// The webhook secret lives outside git and public_html. Without it, nothing is accepted:
+// an empty secret would let anyone sign a request.
+$secret = trim((string) @file_get_contents($base . '/config/deploy_secret'));
+if (strlen($secret) < 32) {
+    http_response_code(500);
+    exit('Not configured');
+}
+
 $sig = 'sha256=' . hash_hmac('sha256', file_get_contents('php://input'), $secret);
 if (!hash_equals($sig, $_SERVER['HTTP_X_HUB_SIGNATURE_256'] ?? '')) {
     http_response_code(403);
     exit('Forbidden');
 }
 
-$base = '/home/com/domains/apibase.world';
 $src  = $base . '/src';
 $pub  = $base . '/public_html';
 

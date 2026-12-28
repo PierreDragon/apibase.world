@@ -1,27 +1,41 @@
 <?php
+error_reporting(0);
+ini_set('display_errors', '0');
+require __DIR__ . '/plasma.php';
+
 header('Content-Type: application/json');
+header('Cache-Control: no-store');
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Headers: Content-Type');
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { exit; }
 
-$body = json_decode(file_get_contents('php://input'), true);
-$sid  = preg_replace('/[^a-zA-Z0-9_\-]/', '', $body['sid'] ?? '');
+if (!is_dir(PLASMA_DIR)) mkdir(PLASMA_DIR, 0750, true);
+plasma_purge();
 
-if (!$sid) {
-    echo json_encode(['ok' => false, 'error' => 'sid manquant']);
+$body = json_decode(file_get_contents('php://input'), true);
+$sess = ['id_token' => (int) ($body['id_token'] ?? 0)];
+
+foreach (['host', 'username', 'password', 'base'] as $k) {
+    $v = $body[$k] ?? null;
+    if (!is_string($v) || $v === '' || strlen($v) > 1000) {
+        echo json_encode(['ok' => false, 'error' => 'Paramètres manquants.']);
+        exit;
+    }
+    $sess[$k] = $v;
+}
+
+if ($sess['id_token'] <= 0) {
+    echo json_encode(['ok' => false, 'error' => 'Paramètres manquants.']);
     exit;
 }
 
-$dir = __DIR__ . '/sessions';
-if (!is_dir($dir)) mkdir($dir, 0750, true);
+// The number is drawn here, never proposed by the browser: it cannot be guessed.
+$sid = bin2hex(random_bytes(32));
+$sess['expires'] = time() + PLASMA_TTL;
 
-$file   = $dir . '/nql_sess_' . $sid . '.json';
-$result = file_put_contents($file, json_encode([
-    'host'     => $body['host']     ?? '',
-    'username' => $body['username'] ?? '',
-    'password' => $body['password'] ?? '',
-    'id_token' => (int)($body['id_token'] ?? 0),
-    'base'     => $body['base']     ?? '',
-]));
+if (!plasma_write($sid, 'session', $sess)) {
+    echo json_encode(['ok' => false, 'error' => 'Écriture impossible.']);
+    exit;
+}
 
-echo json_encode(['ok' => $result !== false]);
+echo json_encode(['ok' => true, 'sid' => $sid]);

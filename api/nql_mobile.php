@@ -1,11 +1,15 @@
 <?php
+error_reporting(0);
+ini_set('display_errors', '0');
+require __DIR__ . '/plasma.php';
+
 header('Content-Type: application/json');
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Headers: Content-Type');
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { exit; }
 
 $body   = json_decode(file_get_contents('php://input'), true);
-$sid    = preg_replace('/[^a-zA-Z0-9_\-]/', '', $body['sid']    ?? '');
+$sid    = $body['sid'] ?? '';
 $prompt = trim($body['prompt'] ?? '');
 
 if (!$sid || !$prompt) {
@@ -13,13 +17,13 @@ if (!$sid || !$prompt) {
     exit;
 }
 
-$file = __DIR__ . '/sessions/nql_sess_' . $sid . '.json';
-if (!file_exists($file)) {
+plasma_purge();
+$sess = plasma_session($sid);
+if ($sess === null) {
     echo json_encode(['ok' => false, 'error' => 'Session expirée. Rescannez le QR code.']);
     exit;
 }
 
-$sess     = json_decode(file_get_contents($file), true);
 $host     = preg_replace('/[^a-zA-Z0-9.\-]/', '', $sess['host']     ?? '');
 $username = $sess['username'] ?? '';
 $password = $sess['password'] ?? '';
@@ -45,6 +49,9 @@ curl_setopt_array($ch, [
         'prompt'   => $prompt,
     ]),
     CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+    CURLOPT_SSL_VERIFYPEER => true,
+    CURLOPT_SSL_VERIFYHOST => 2,
+    CURLOPT_FOLLOWLOCATION => false,
 ]);
 $resp = curl_exec($ch);
 $http = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -61,7 +68,6 @@ $payload = [
     'answer' => $result['answer'] ?? '',
     'ts'     => time(),
 ];
-$dispFile = __DIR__ . '/sessions/nql_display_' . $sid . '.json';
-file_put_contents($dispFile, json_encode($payload));
+plasma_write($sid, 'answer', $payload);
 
 echo $resp;

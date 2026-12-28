@@ -199,8 +199,40 @@ export async function pushToDisplay(sid: string, payload: unknown): Promise<void
   })
 }
 
+// Opens a Plasma session (screen + phone, 12 h). The server draws its secret number.
+export async function openPlasmaSession(
+  host: string,
+  username: string,
+  password: string,
+  idToken: number,
+  base: string,
+): Promise<string> {
+  const res = await fetch(`${RELAY}/session.php`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ host, username, password, id_token: idToken, base }),
+  })
+  const data: { ok: boolean; sid?: string; error?: string } = await res.json()
+
+  if (!data.ok || !data.sid) {
+    throw new Error(data.error ?? 'session')
+  }
+
+  return data.sid
+}
+
+// The Plasma number travels after "#": the browser never sends that part to a server,
+// so it stays out of the logs.
+export function readPlasmaSid(hash: string): string {
+  return new URLSearchParams(hash.replace(/^#/, '')).get('sid') ?? ''
+}
+
 export async function pollDisplay(sid: string): Promise<unknown> {
-  const res = await fetch(`${RELAY}/poll.php?sid=${encodeURIComponent(sid)}`)
+  const res = await fetch(`${RELAY}/poll.php`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sid }),
+  })
 
   if (!res.ok) {
     return null
