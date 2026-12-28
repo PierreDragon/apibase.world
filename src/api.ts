@@ -241,14 +241,6 @@ export function nqlConfirm(
   })
 }
 
-export async function pushToDisplay(sid: string, payload: unknown): Promise<void> {
-  await fetch(`${RELAY}/push.php`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sid, payload }),
-  })
-}
-
 // Opens a Plasma session (screen + phone, 12 h). The server draws its secret number.
 export async function openPlasmaSession(
   host: string,
